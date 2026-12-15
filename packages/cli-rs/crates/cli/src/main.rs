@@ -36,7 +36,8 @@ fn main() -> ExitCode {
     // arguments again.
     let args: Vec<String> = raw.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
     prompt::init(&args);
-    let invocation = match parse::parse(&args, &help::name()) {
+    let server = std::env::var("OPENCODE_SERVER_URL").ok();
+    let invocation = match parse::parse(&args, &help::name(), server.as_deref()) {
         Outcome::Help(path) => return exit(help::show(&path)),
         Outcome::Version => return exit(help::version()),
         Outcome::Completions(shell) => return exit(help::completions(shell)),

@@ -149,6 +149,19 @@ Connect a client to it with `--server`:
 $ opencode --server http://127.0.0.1:4096
 ```
 
+To use the same server for every CLI command that accepts `--server`, set
+`OPENCODE_SERVER_URL` in your shell:
+
+```bash
+$ export OPENCODE_SERVER_URL=http://127.0.0.1:4096
+$ opencode
+$ opencode session list
+```
+
+An explicit `--server` or `--standalone` takes precedence. An empty value is
+ignored. If the configured server is unreachable, the command fails without
+starting a local server. This setting does not affect `serve` or `service`.
+
 ### Authentication
 
 Set `OPENCODE_PASSWORD` to use a fixed password instead of a generated one. The

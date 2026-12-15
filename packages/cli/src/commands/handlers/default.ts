@@ -20,7 +20,6 @@ import { errorMessage } from "../../util/error"
 export default Runtime.handler(Commands, (input) =>
   Effect.gen(function* () {
     const requestedDirectory = Option.getOrUndefined(input.directory)
-    const requestedServer = Option.getOrUndefined(input.server)
     if (requestedDirectory !== undefined) {
       const isDirectory = yield* FileSystem.FileSystem.pipe(
         Effect.flatMap((fileSystem) => fileSystem.stat(requestedDirectory)),
@@ -47,7 +46,7 @@ export default Runtime.handler(Commands, (input) =>
       Effect.forkScoped,
     )
     const server = yield* ServerConnection.resolve({
-      server: requestedServer,
+      server: Option.getOrUndefined(input.server),
       standalone: input.standalone,
       mismatch: "replace",
       onStart: (reason, previousVersion) => {
@@ -118,10 +117,9 @@ export default Runtime.handler(Commands, (input) =>
       },
       server: {
         endpoint: server.endpoint,
-        storageKey:
-          requestedServer === undefined ? undefined : yield* ServiceConfig.storageKey(requestedServer, channel),
-        // Managed and standalone servers run here; an explicit --server may be on another machine.
-        local: requestedServer === undefined,
+        storageKey: server.external ? yield* ServiceConfig.storageKey(server.endpoint.url, channel) : undefined,
+        // Managed and standalone servers run here; an external server may be on another machine.
+        local: !server.external,
         service: service
           ? {
               reconnect: (signal) => runServicePromise(service.reconnect(), { signal }),
@@ -142,7 +140,7 @@ export default Runtime.handler(Commands, (input) =>
         update: (update) => runPromise(config.update(update)),
       },
       updater: {
-        remote: requestedServer !== undefined,
+        remote: server.external === true,
         subscribe: (notify) => {
           if (latest) notify(latest)
           resultListeners.add(notify)
@@ -160,7 +158,7 @@ export default Runtime.handler(Commands, (input) =>
       packages: {
         prepare: (spec, install = true) => runPromise(install ? npm.add(spec) : npm.resolve(spec)),
       },
-      environment: requestedServer === undefined ? Env.session() : undefined,
+      environment: server.external ? undefined : Env.session(),
       terminalHandoff: () => preflight.finish(),
       log: (level, message, tags) => {
         const effect =

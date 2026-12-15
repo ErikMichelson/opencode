@@ -2,7 +2,7 @@ use crate::args::{Command, LogLevel, McpCommand, ServerFlags, SessionCommand, Sh
 use crate::parse::{self, Invocation, Outcome};
 
 fn outcome(line: &[&str]) -> Outcome {
-    parse::parse(&line.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(), "opencode-native")
+    parse::parse(&line.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(), "opencode-native", None)
 }
 
 fn parse(line: &[&str]) -> Result<Invocation, String> {
@@ -121,6 +121,26 @@ fn hidden_flags_still_parse() {
     assert!(command!(&["run", "--dangerously-skip-permissions"], Command::Run(args) => args.permissions.auto()));
     assert!(parse(&["mini", "--demo"]).is_ok());
     assert!(parse(&["--yolo"]).unwrap().cli.root.permissions.auto());
+}
+
+#[test]
+fn server_environment_is_a_default_only_for_server_commands() {
+    let run = |line: &[&str], value: &str| {
+        let args = line.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        parse::parse(&args, "opencode-native", Some(value))
+    };
+    let target = |line: &[&str], value: &str| {
+        let Outcome::Run(invocation) = run(line, value) else { panic!("{line:?} did not run") };
+        invocation.server.server
+    };
+    assert_eq!(target(&[], " localhost:4096 ").as_deref(), Some("http://localhost:4096"));
+    assert_eq!(target(&["session", "list"], "example.com").as_deref(), Some("https://example.com"));
+    assert_eq!(target(&["--server", "http://a"], "invalid host").as_deref(), Some("http://a"));
+    assert_eq!(target(&["--standalone"], "invalid host"), None);
+    assert_eq!(target(&["serve"], "invalid host"), None);
+    assert_eq!(target(&["service", "status"], "invalid host"), None);
+    assert_eq!(target(&[], "  "), None);
+    assert!(matches!(run(&[], "ftp://example.com"), Outcome::Usage { .. }));
 }
 
 #[test]

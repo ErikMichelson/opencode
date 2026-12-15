@@ -66,8 +66,11 @@ fn help_matches_the_typescript_cli() {
 
 #[test]
 fn help_flag_selects_the_command() {
-    let help = |line: &[&str]| match parse::parse(&line.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(), PROGRAM)
-    {
+    let help = |line: &[&str]| match parse::parse(
+        &line.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+        PROGRAM,
+        None,
+    ) {
         Outcome::Help(path) => parse::command_path(&path, PROGRAM).join(" "),
         _ => panic!("{line:?} is not help"),
     };
@@ -116,7 +119,7 @@ fn usage_errors_match_the_typescript_cli() {
         let args: Vec<String> =
             record["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().to_string()).collect();
         assert_eq!(record["exit"], 1, "{args:?}");
-        let Outcome::Usage { path, errors } = parse::parse(&args, PROGRAM) else {
+        let Outcome::Usage { path, errors } = parse::parse(&args, PROGRAM, None) else {
             panic!("{args:?} is not a usage error");
         };
         // The recorded run had no terminal, so its environment alone decides the colors.

@@ -13,26 +13,24 @@ import {
 import { Service } from "@opencode/client/effect/service"
 import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
 import type { Machine } from "@opencode/schema/machine"
-import { Effect, Option } from "effect"
+import { Effect } from "effect"
 import { EOL } from "node:os"
-import { Server, Standalone } from "../../commands"
 import { ServerConnection } from "../../../services/server-connection"
 import { ServiceConfig } from "../../../services/service-config"
 import { isLoopback } from "../../../services/service-urls"
 import { errorMessage } from "../../../util/error"
 
 export const ensureMachineClient = Effect.fn("cli.machine.client")(function* () {
-  const standalone = yield* Effect.serviceOption(Standalone)
-  if (Option.getOrElse(standalone, () => false))
+  const target = yield* ServerConnection.target()
+  if (target.standalone)
     return yield* Effect.fail(
       new Error("--standalone starts a server for this command only; a machine needs one that keeps running."),
     )
-  const serverFlag = yield* Effect.serviceOption(Server).pipe(Effect.map(Option.flatten))
-  if (Option.isNone(serverFlag) && (yield* ServiceConfig.read()).disabled === true)
+  if (target.server === undefined && (yield* ServiceConfig.read()).disabled === true)
     return yield* Effect.fail(
       new Error("Managing machines requires the background service; run `opencode service unset disabled` first."),
     )
-  const server = yield* ServerConnection.resolve()
+  const server = yield* ServerConnection.resolve(target)
   return OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
 })
 

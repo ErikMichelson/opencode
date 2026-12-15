@@ -5,6 +5,7 @@ import { Effect, Option, Redacted } from "effect"
 import { Server, Standalone } from "../commands/commands"
 import { Env } from "../env"
 import { ServiceConfig } from "./service-config"
+import { inferServerURL } from "./service-urls"
 import { start } from "./standalone"
 import { errorMessage } from "../util/error"
 
@@ -19,18 +20,32 @@ export type Args = {
 
 export type Resolved = {
   readonly endpoint: Endpoint
+  readonly external?: boolean
   readonly service?: ReturnType<typeof managedService>
   /** A private server started for this command alone. */
   readonly standalone?: boolean
 }
 
-export const resolve = Effect.fn("cli.server-connection.resolve")(function* (args: Args = {}) {
+export const target = Effect.fnUntraced(function* (args: Args = {}) {
   const serverFlag = yield* Effect.serviceOption(Server).pipe(Effect.map(Option.flatten))
   const standaloneFlag = yield* Effect.serviceOption(Standalone)
   const server = args.server ?? Option.getOrUndefined(serverFlag)
   const standalone = args.standalone ?? Option.getOrElse(standaloneFlag, () => false)
   if (server !== undefined && standalone)
     return yield* Effect.fail(new Error("--server and --standalone cannot be combined"))
+  if (server !== undefined || standalone) return { server, standalone }
+
+  const value = (yield* Env.serverURL)?.trim()
+  if (!value) return { server: undefined, standalone }
+  const url = yield* Effect.try({
+    try: () => inferServerURL(value),
+    catch: () => new Error("Invalid OPENCODE_SERVER_URL: expected an HTTP(S) server URL or host"),
+  })
+  return { server: url, standalone }
+})
+
+export const resolve = Effect.fn("cli.server-connection.resolve")(function* (args: Args = {}) {
+  const { server, standalone } = yield* target(args)
   if (server !== undefined) {
     const password = yield* Env.password
     const endpoint = {
@@ -46,7 +61,7 @@ export const resolve = Effect.fn("cli.server-connection.resolve")(function* (arg
       process.stderr.write(
         `Warning: Server at ${endpoint.url} has version ${health.version}; this client is ${OPENCODE_VERSION}. Continuing anyway.\n`,
       )
-    return { endpoint } satisfies Resolved
+    return { endpoint, external: true } satisfies Resolved
   }
   if (standalone || (yield* ServiceConfig.read()).disabled === true) {
     return { endpoint: yield* start(), standalone: true } satisfies Resolved

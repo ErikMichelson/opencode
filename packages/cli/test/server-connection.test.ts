@@ -2,16 +2,20 @@ import { NodeFileSystem, NodeServices } from "@effect/platform-node"
 import { Global } from "@opencode/util/global"
 import { OPENCODE_VERSION } from "../src/version"
 import { expect, test } from "bun:test"
-import { Console, Effect, FileSystem, Option, Scope } from "effect"
+import { ConfigProvider, Console, Effect, FileSystem, Option, Scope } from "effect"
 import { Command } from "effect/cli"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { Commands, PrintLogs, Server, Standalone } from "../src/commands/commands"
+import { Commands, PrintLogs } from "../src/commands/commands"
 import { Spec } from "../src/framework/spec"
 import { ServerConnection } from "../src/services/server-connection"
 import { ServiceConfig } from "../src/services/service-config"
 import { isolatedEnv } from "./fixture/environment"
+
+function environment(url?: string) {
+  return ConfigProvider.layer(ConfigProvider.fromEnv({ env: url === undefined ? {} : { OPENCODE_SERVER_URL: url } }))
+}
 
 test("resolution groups Effect-native lifecycle operations only for the managed service", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-server-resolution-"))
@@ -42,7 +46,7 @@ test("resolution groups Effect-native lifecycle operations only for the managed 
         pid: process.pid,
       }),
     )
-    const resolved = await runPromise(ServerConnection.resolve())
+    const resolved = await runPromise(ServerConnection.resolve().pipe(Effect.provide(environment())))
 
     expect(resolved.endpoint.url).toBe(server.url.toString())
     expect(resolved.service).toBeDefined()
@@ -51,13 +55,27 @@ test("resolution groups Effect-native lifecycle operations only for the managed 
     expect(Effect.isEffect(resolved.service.restart())).toBe(true)
     expect(await runPromise(resolved.service.reconnect())).toEqual(resolved.endpoint)
 
-    const existing = await runPromise(ServerConnection.resolve({ autostart: false }))
+    const existing = await runPromise(
+      ServerConnection.resolve({ autostart: false }).pipe(Effect.provide(environment("  "))),
+    )
     expect(existing.endpoint.url).toBe(server.url.toString())
     expect(existing.service).toBeDefined()
 
     const explicit = await runPromise(ServerConnection.resolve({ server: server.url.toString() }))
     expect(explicit.endpoint.url).toBe(server.url.toString())
     expect(explicit.service).toBeUndefined()
+
+    const external = await runPromise(
+      ServerConnection.resolve().pipe(Effect.provide(environment(server.url.toString()))),
+    )
+    expect(external.external).toBe(true)
+    expect(external.service).toBeUndefined()
+    expect(external.endpoint.url).toBe(explicit.endpoint.url)
+
+    await server.stop(true)
+    await expect(
+      runPromise(ServerConnection.resolve().pipe(Effect.provide(environment(server.url.toString())))),
+    ).rejects.toThrow("Could not reach server")
   } finally {
     await server.stop(true)
     await fs.rm(root, { recursive: true, force: true })
@@ -93,17 +111,13 @@ test("global --server and --standalone flags parse in any position for server-co
     const withHandler = node.spec.pipe(
       Command.withHandler((input: Record<string, unknown>) =>
         Effect.gen(function* () {
-          const serverFlag = yield* Effect.serviceOption(Server).pipe(Effect.map(Option.flatten))
-          const standaloneFlag = yield* Effect.serviceOption(Standalone)
-          const inputServer = Option.isOption(input.server)
-            ? Option.getOrUndefined(input.server as Option.Option<string>)
-            : undefined
-          const inputStandalone = typeof input.standalone === "boolean" ? input.standalone : undefined
-          captured.push({
-            path: currentPath,
-            server: inputServer ?? Option.getOrUndefined(serverFlag),
-            standalone: inputStandalone ?? Option.getOrElse(standaloneFlag, () => false),
+          const target = yield* ServerConnection.target({
+            server: Option.isOption(input.server)
+              ? Option.getOrUndefined(input.server as Option.Option<string>)
+              : undefined,
+            standalone: typeof input.standalone === "boolean" ? input.standalone : undefined,
           })
+          captured.push({ path: currentPath, ...target })
         }),
       ),
     ) as Command.Command<string, unknown, unknown, unknown, never>
@@ -119,15 +133,32 @@ test("global --server and --standalone flags parse in any position for server-co
     error: () => {},
   })
 
-  const runArgs = (args: ReadonlyArray<string>) =>
+  const runArgs = (args: ReadonlyArray<string>, url?: string) =>
     Effect.runPromise(
       Command.runWith(bindTree(Commands).pipe(Command.withGlobalFlags([PrintLogs])), {
         version: OPENCODE_VERSION,
         renderErrors: false,
-      })(args).pipe(Effect.provideService(Console.Console, silentConsole), Effect.provide(NodeServices.layer)),
+      })(args).pipe(
+        Effect.provideService(Console.Console, silentConsole),
+        Effect.provide(NodeServices.layer),
+        Effect.provide(environment(url)),
+      ),
     )
 
   const url = "http://127.0.0.1:43210"
+  await runArgs([], " 127.0.0.1:43210 ")
+  await runArgs(["session", "list"], "example.com")
+  await runArgs(["run", "hello", "--server", url], "invalid host")
+  await runArgs(["--standalone"], "invalid host")
+  expect(captured).toEqual([
+    { path: "opencode", server: url, standalone: false },
+    { path: "opencode session list", server: "https://example.com", standalone: false },
+    { path: "opencode run", server: url, standalone: false },
+    { path: "opencode", server: undefined, standalone: true },
+  ])
+  await expect(runArgs([], "ftp://example.com")).rejects.toThrow("Invalid OPENCODE_SERVER_URL")
+  await expect(runArgs(["--server", url, "--standalone"])).rejects.toThrow("cannot be combined")
+
   const serverCases: ReadonlyArray<readonly [ReadonlyArray<string>, string]> = [
     [["--server", url, "session", "list"], "opencode session list"],
     [["session", "--server", url, "list"], "opencode session list"],
@@ -201,7 +232,7 @@ test("global --server and --standalone flags parse in any position for server-co
 test("local config commands do not start or require a server", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-local-config-cmd-"))
   try {
-    const env = isolatedEnv(root)
+    const env = isolatedEnv(root, { OPENCODE_SERVER_URL: "invalid host" })
     const child = Bun.spawn(
       [
         process.execPath,

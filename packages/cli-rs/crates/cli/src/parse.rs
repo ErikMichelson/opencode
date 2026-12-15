@@ -31,7 +31,7 @@ pub struct Invocation {
 
 /// Parses `args` (after the program name) as `Command.runWith` does. `program` is the root command's name in
 /// error messages.
-pub fn parse(args: &[String], program: &str) -> Outcome {
+pub fn parse(args: &[String], program: &str, default_server: Option<&str>) -> Outcome {
     let (tokens, trailing) = lex(args);
     let all = all_globals();
     let (globals, remainder, global_errors) = consume_globals(&tokens, &all);
@@ -88,13 +88,26 @@ pub fn parse(args: &[String], program: &str) -> Outcome {
 
     let names: Vec<&str> = path.iter().skip(1).map(|spec| spec.name).collect();
     let cli = Cli::new(&names, &mut values, GlobalArgs::from_values(&mut global_values));
-    let server = match names.is_empty() {
+    let accepts_server = names.is_empty() || global_values.has("server");
+    let mut server = match names.is_empty() {
         true => ServerFlags { standalone: cli.root.standalone, server: cli.root.server.clone() },
         false => ServerFlags {
             standalone: global_values.has("standalone") && global_values.flag("standalone"),
             server: global_values.has("server").then(|| global_values.string("server")).flatten(),
         },
     };
+    if accepts_server
+        && server.server.is_none()
+        && !server.standalone
+        && let Some(value) = default_server.map(str::trim).filter(|value| !value.is_empty())
+    {
+        server.server = match server_host(value) {
+            Ok(url) => Some(url),
+            Err(error) => {
+                return Outcome::Usage { path, errors: vec![format!("Invalid OPENCODE_SERVER_URL: {error}")] };
+            }
+        };
+    }
     Outcome::Run(Box::new(Invocation { cli, server }))
 }
 
